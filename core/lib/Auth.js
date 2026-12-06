@@ -13,6 +13,7 @@ class Auth {
   /**
    * authOpts:
    {
+    cookieKey :string,      // optional cookie name prefix, e.g. 'my-app' → cookies: 'my-app_jwtToken', 'my-app_loggedUser' (default: 'auth')
     apiLogin :string,       // API login URL: http://127.0.0.1:8001/users/login
     afterGoodLogin :string, // redirect after succesful login: '/{loggedUserRole}', (empty string => dont do anything, location.href => reload same URL)
     afterBadLogin :string,  // redirect after unsuccesful login: '/login', (empty string => dont do anything, location.href => reload same URL)
@@ -23,6 +24,10 @@ class Auth {
    */
   constructor(authOpts) {
     this.authOpts = authOpts;
+
+    const ck = authOpts.cookieKey || 'auth';
+    this._cookieJwt  = `${ck}_jwtToken`;
+    this._cookieUser = `${ck}_loggedUser`;
 
     const cookieOpts = {
       // domain: 'localhost',
@@ -72,8 +77,8 @@ class Auth {
       this.jwtToken = apiResp.jwtToken;
       this.loggedUser = apiResp.loggedUser;
 
-      this.cookie.put('auth_jwtToken', apiResp.jwtToken); // set cookie 'auth_jwtToken': 'JWT xyz...'
-      this.cookie.putObject('auth_loggedUser', apiResp.loggedUser); // set cookie 'auth_loggedUser' and class property 'this.loggedUser': {first_name: , last_name: , ...}
+      this.cookie.put(this._cookieJwt, apiResp.jwtToken);
+      this.cookie.putObject(this._cookieUser, apiResp.loggedUser);
 
       // redirect to URL
       const afterGoodLoginURL = this._correctURL(this.authOpts.afterGoodLogin, apiResp.loggedUser);
@@ -103,7 +108,7 @@ class Auth {
    * @returns {object|null|undefined} - {first_name, last_name, ...}
    */
   getLoggedUserInfo() {
-    const loggedUser = this.loggedUser || this.cookie.getObject('auth_loggedUser');
+    const loggedUser = this.loggedUser || this.cookie.getObject(this._cookieUser);
     return loggedUser;
   }
 
@@ -115,7 +120,7 @@ class Auth {
    */
   setLoggedUserInfo(user_obj) {
     this.loggedUser = user_obj;
-    this.cookie.putObject('auth_loggedUser', user_obj);
+    this.cookie.putObject(this._cookieUser, user_obj);
   }
 
 
@@ -124,7 +129,7 @@ class Auth {
    * @return {string} - JWT eyJhbGciOiJIUzI1NiIsInR...
    */
   getJWTtoken() {
-    const jwtToken = this.jwtToken || this.cookie.get('auth_jwtToken');
+    const jwtToken = this.jwtToken || this.cookie.get(this._cookieJwt);
     return jwtToken;
   }
 
