@@ -103,6 +103,7 @@ class HTTPClientFetch {
 
       const resContent = await this._parseResponseContent(response);
 
+      this._lastResHeaders = responseHeaders;
       answer.status = response.status;
       answer.statusMessage = response.statusText;
       answer.res.headers = responseHeaders;
@@ -265,11 +266,8 @@ class HTTPClientFetch {
    * @returns {Promise<answer>}
    */
   async askForm(url, formData) {
-    this.req_headers = {
-      ...this.req_headers,
-      'accept': 'multipart/form-data',
-      'content-type': 'multipart/form-data'
-    };
+    this.req_headers = { ...this.req_headers, 'accept': '*/*' };
+    delete this.req_headers['content-type']; // browser sets multipart boundary automatically
     const answer = await this.askOnce(url, 'POST', formData);
     return answer;
   }
@@ -345,22 +343,11 @@ class HTTPClientFetch {
 
 
   /**
-   * Get response HTTP headers.
+   * Get response HTTP headers from the most recently completed request.
    * @returns {object}
    */
   getResHeaders() {
-    const headersStr = this.xhr.getAllResponseHeaders();
-    const headersArr = headersStr.split('\n');
-    const headersObj = {};
-    headersArr.forEach(headerFull => {
-      const splited = headerFull.split(':');
-      const prop = splited[0];
-      if (prop) {
-        const val = splited[1] != null ? splited[1].trim() : '';
-        headersObj[prop] = val;
-      }
-    });
-    return headersObj;
+    return this._lastResHeaders || {};
   }
 
 

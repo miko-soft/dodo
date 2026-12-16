@@ -36,13 +36,9 @@ class HTTPClient {
     this.responseType = this.opts?.responseType ?? 'text';
     this.req_headers = this.opts?.headers ? { ...this.opts.headers } : {};
 
-    // init the xhr
-    this.xhr = new XMLHttpRequest();
-
-    // tracks whether a request is currently in flight on this instance.
-    // XMLHttpRequest is not concurrency-safe: calling .open() on an in-flight XHR
-    // silently aborts the previous request. _busy lets us detect and warn about this.
-    this._busy = false;
+    // this.xhr holds a reference to the most recently created XHR (used by kill()).
+    // A new XHR is created per askOnce() call so concurrent requests don't share one instance.
+    this.xhr = null;
 
     // set interceptor
     this.interceptor;
@@ -108,21 +104,19 @@ class HTTPClient {
 
 
     /*** 1) init HTTP request ***/
-    // warn if a previous request on this same instance is still in flight.
-    // two concurrent calls share one XHR — the second .open() aborts the first silently.
-    // fix: use separate HTTPClient (or ApiCall) instances for parallel requests.
-    if (this._busy) {
-      console.warn(`[HTTPClient] Concurrent request detected on the same instance! A previous request to "${this.xhr._url || 'unknown'}" is still in flight. The previous request will be aborted. Use separate HTTPClient instances for parallel calls.`);
-    }
-    this._busy = true;
+    // A fresh XHR per call makes concurrent requests safe — each has its own state.
+    // this.xhr is updated so kill() always aborts the most recently started request.
+    const xhr = new XMLHttpRequest();
+    this.xhr = xhr;
+
     // https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/open
-    this.xhr.open(method, url, true, null, null);
+    xhr.open(method, url, true, null, null);
 
 
     // set the xhr options (works only after the xhr is opened)
-    this._xhr_timeout(this.timeout);
-    this._xhr_responseType(this.responseType);
-    this._xhr_requestHeaders(this.req_headers);
+    this._xhr_timeout(xhr, this.timeout);
+    this._xhr_responseType(xhr, this.responseType);
+    this._xhr_requestHeaders(xhr, this.req_headers);
 
 
     /*** 2) add body to HTTP request ***/
@@ -135,11 +129,11 @@ class HTTPClient {
       else { body2send = bodyPayload; }
 
       /*** 3) send request to server (with body) ***/
-      this.xhr.send(body2send);
+      xhr.send(body2send);
 
     } else {
       /*** 3) send request to server (without body) ***/
-      this.xhr.send();
+      xhr.send();
     }
 
 
@@ -147,23 +141,22 @@ class HTTPClient {
     /** 4) wait for response */
     const promise = new Promise((resolve, reject) => {
 
-      this.xhr.onload = res => {
+      xhr.onload = res => {
         // format answer
         const ans = { ...answer }; // clone object to prevent overwrite of object properies once promise is resolved
-        ans.status = this.xhr.status; // 2xx -ok response, 4xx -client error (bad request), 5xx -server error
-        ans.statusMessage = this.xhr.statusText;
-        ans.res.headers = this.getResHeaders();
+        ans.status = xhr.status; // 2xx -ok response, 4xx -client error (bad request), 5xx -server error
+        ans.statusMessage = xhr.statusText;
+        ans.res.headers = this._getResHeaders(xhr);
         ans.res.content = res.target.response;
         ans.time.res = this._getTime();
         ans.time.duration = this._getTimeDiff(ans.time.req, ans.time.res);
 
-        this._busy = false; // request finished — instance is free for the next call
         resolve(ans);
       };
 
 
-      this.xhr.onerror = error => {
-        this.kill();
+      xhr.onerror = error => {
+        xhr.abort();
         const err = this._formatError(error, url);
 
         // format answer
@@ -173,22 +166,20 @@ class HTTPClient {
         ans.time.res = this._getTime();
         ans.time.duration = this._getTimeDiff(ans.time.req, ans.time.res);
 
-        this._busy = false; // request finished — instance is free for the next call
         // do not resolve if it's already resolved by timeout
         resolve(ans);
       };
 
 
       /*** TIMOUT ***/
-      this.xhr.ontimeout = () => {
-        this.kill();
+      xhr.ontimeout = () => {
+        xhr.abort();
         // format answer
         const ans = { ...answer }; // clone object to prevent overwrite of object properies once promise is resolved
         ans.status = 408; // 408 - timeout
         ans.statusMessage = `Request aborted due to timeout (${this.timeout} ms) ${url} `;
         ans.time.res = this._getTime();
         ans.time.duration = this._getTimeDiff(ans.time.req, ans.time.res);
-        this._busy = false; // request finished — instance is free for the next call
         resolve(ans);
       };
 
@@ -200,7 +191,6 @@ class HTTPClient {
         ans.statusMessage = `Server did not respond and timeout is forced after ${this.timeout} ms.`;
         ans.time.res = this._getTime();
         ans.time.duration = this._getTimeDiff(ans.time.req, ans.time.res);
-        this._busy = false; // request finished — instance is free for the next call
         resolve(ans);
       }, this.timeout);
 
@@ -426,10 +416,11 @@ class HTTPClient {
 
   /**
    * Stop the sent request immediatelly.
+   * Aborts the most recently started request (this.xhr).
    * @returns {void}
    */
   kill() {
-    this.xhr.abort();
+    if (this.xhr) { this.xhr.abort(); }
   }
 
 
@@ -441,7 +432,6 @@ class HTTPClient {
   setInterceptor(interceptor) {
     this.interceptor = interceptor.bind(this);
   }
-
 
 
 
@@ -494,22 +484,11 @@ class HTTPClient {
 
 
   /**
-   * Get response HTTP headers.
+   * Get response HTTP headers from the most recently completed request.
    * @returns {object}
    */
   getResHeaders() {
-    const headersStr = this.xhr.getAllResponseHeaders();
-    const headersArr = headersStr.split('\n');
-    const headersObj = {};
-    headersArr.forEach(headerFull => {
-      const splited = headerFull.split(':');
-      const prop = splited[0];
-      if (prop) {
-        const val = splited[1] != null ? splited[1].trim() : '';
-        headersObj[prop] = val;
-      }
-    });
-    return headersObj;
+    return this._getResHeaders(this.xhr);
   }
 
 
@@ -615,39 +594,62 @@ class HTTPClient {
   }
 
 
+  /**
+   * Extract response headers from a given XHR instance.
+   * @param {XMLHttpRequest} xhr
+   * @returns {object}
+   */
+  _getResHeaders(xhr) {
+    if (!xhr) { return {}; }
+    const headersStr = xhr.getAllResponseHeaders();
+    const headersArr = headersStr.split('\n');
+    const headersObj = {};
+    headersArr.forEach(headerFull => {
+      const splited = headerFull.split(':');
+      const prop = splited[0];
+      if (prop) {
+        const val = splited[1] != null ? splited[1].trim() : '';
+        headersObj[prop] = val;
+      }
+    });
+    return headersObj;
+  }
+
 
   /********** PRIVATE XHR OPTIONS *********/
   /**
    * Modify request headers. This is the headers sent to the server.
    * https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/setRequestHeader
-   * To change it use header methods.
+   * @param {XMLHttpRequest} xhr
    * @param {object} headers - headers object: { 'content-type': 'text/html', accept: 'application/json' }
    * @returns {void}
    */
-  _xhr_requestHeaders(headers) {
-    Object.keys(headers).forEach(prop => this.xhr.setRequestHeader(prop.toLowerCase(), headers[prop]));
+  _xhr_requestHeaders(xhr, headers) {
+    Object.keys(headers).forEach(prop => xhr.setRequestHeader(prop.toLowerCase(), headers[prop]));
   }
 
   /**
-   * Modify request timeout in miliseconds. This is the time for which will xhr wait for response from the server.
+   * Modify request timeout in miliseconds.
    * https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/timeout
    * To change it use: httpClient.timeout = 120000;
+   * @param {XMLHttpRequest} xhr
    * @param {number} ms - the timeout period
    * @returns {void}
    */
-  _xhr_timeout(ms) {
-    this.xhr.timeout = +ms || 0; // 0 means the request will never be timeout
+  _xhr_timeout(xhr, ms) {
+    xhr.timeout = +ms || 0; // 0 means the request will never be timeout
   }
 
   /**
-   * Modify the response type. This is the reponse tye which client expects from the server. For example 'blob' if client waits for file download.
+   * Modify the response type.
    * https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/responseType
    * To change it use: httpClient.responseType = 'blob';
+   * @param {XMLHttpRequest} xhr
    * @param {string} type - text, arraybuffer, blob, document, json, ms-stream
    * @returns {void}
    */
-  _xhr_responseType(type) {
-    this.xhr.responseType = type || 'text';
+  _xhr_responseType(xhr, type) {
+    xhr.responseType = type || 'text';
   }
 
 
