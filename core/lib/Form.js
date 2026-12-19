@@ -167,7 +167,7 @@ class Form extends Auxiliary {
         if (elem.checked) { val = v; }
 
       } else if (elem.type === 'number') {
-        val = elem.valueAsNumber;
+        val = !isNaN(elem.valueAsNumber) ? elem.valueAsNumber : undefined; // valueAsNumber is NaN when INPUT field is empty
 
       } else if (elem.type === 'password') {
         val = elem.value;

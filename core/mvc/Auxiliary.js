@@ -315,7 +315,7 @@ class Auxiliary {
       if (elem.checked) { val = v; }
 
     } else if (elem.type === 'number') {
-      const v = elem.valueAsNumber || undefined; // valueAsNumber is NaN when INPUT field is empty
+      const v = !isNaN(elem.valueAsNumber) ? elem.valueAsNumber : undefined; // valueAsNumber is NaN when INPUT field is empty
       val = v;
 
     } else if (elem.type === 'password') {
