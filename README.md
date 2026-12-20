@@ -340,7 +340,7 @@ const $routes = [
 
 Full documentation, tutorials, and live examples:
 
-**[http://dodo.mikosoft.info](http://dodo.mikosoft.info)**
+**[https://www.dodojs.dev](https://www.dodojs.dev)**
 
 ---
 
