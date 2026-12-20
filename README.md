@@ -3,7 +3,7 @@
 > A lightweight JavaScript framework for building reactive single-page applications — no build tools, no TypeScript, no complexity.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)](package.json)
 
 DoDo is a modern frontend framework built on the **MVC pattern** (Model-View-Controller). If you've used Angular 1 or similar frameworks, you'll feel right at home. Unlike React, Vue, or Angular 2+, DoDo does **not** use components — instead, a single **Controller** manages the whole page.
 
