@@ -2,29 +2,43 @@ import eventEmitter from './eventEmitter.js';
 
 
 /**
- * The container for saving current and previous uri and controller.
- * Manage the URL in browser's address bar.
+ * Navig — navigation state manager and URL helper.
+ *
+ * Keeps track of the two controllers that matter at any point in time:
+ *   - previous  → the controller the user is leaving
+ *   - current   → the controller the user just arrived at
+ *
+ * On every route change, navigMdw() is called by the router. It:
+ *   1. Saves the current controller as "previous".
+ *   2. Tears down the previous controller (runs __destroy, clears listeners, empties model).
+ *   3. Records the newly activated controller as "current".
+ *
+ * A single shared instance (`navig`) is exported at the bottom of this file.
+ * Use it anywhere in your app: `import navig from '...'`.
  */
 class Navig {
 
   constructor() {
+    // Each slot holds { uri: string, ctrl: Controller | null }.
     this.previous = { uri: '', ctrl: null };
-    this.current = { uri: '', ctrl: null };
+    this.current  = { uri: '', ctrl: null };
   }
 
 
 
-  /********** SETTERS & RESETTERS ********/
+  /********** INTERNAL: SETTERS & RESETTERS ********/
+
   /**
-   * Set previous uri and controller.
+   * Snapshot the current slot into the previous slot.
+   * Called at the very start of every navigation, before the new controller loads.
    */
   _setPrevious() {
     this.previous = { ...this.current };
   }
 
   /**
-   * Set current uri and controller.
-   * @param {Controller} ctrl - instance of the current controller
+   * Record the newly activated controller as "current".
+   * @param {Controller} ctrl - the controller instance that just became active
    */
   _setCurrent(ctrl) {
     const uri = this.getCurrentURI();
@@ -33,26 +47,61 @@ class Navig {
 
 
   /**
-   * Reset the previous controller properties and execute __destroy()
+   * Tear down the previous controller completely so it does not interfere with the next page.
+   *
+   * Teardown order:
+   *   1. Run __destroy() — the user's cleanup hook (unload CSS/JS, clean up timers, etc.).
+   *   2. Cancel any reactive renders queued during __destroy() — assigning this.$model.*
+   *      inside __destroy() schedules debounced renders via setTimeout. Those callbacks fire
+   *      AFTER this method deletes _renderTimers/_renderQueue, which would crash with
+   *      "Cannot convert undefined or null to object". Cancelling them here prevents that.
+   *   3. Run $destroyflight() — optional second cleanup hook.
+   *   4. Remove all DOM event listeners attached by dd- directives.
+   *   5. Clear the reactive model ($model → {}).
+   *   6. Delete every controller property that does NOT start with '$' (framework internals
+   *      like _renderTimers, _renderQueue, __initFinished and any user-defined properties).
+   *      Properties with the '$' prefix are intentionally kept so the next controller
+   *      (which reuses the same instance) still has $fridge, $auth, $httpClient, etc.
+   *   7. Reset sub-properties of the kept '$' properties to empty starting values.
    */
   async _resetPreviousController() {
     const ctrl_prev = this.previous.ctrl;
-    if (!ctrl_prev) { return; }
+    if (!ctrl_prev) { return; } // first navigation — no previous controller exists yet
 
-    // execute __destroy() defined in the previous controller
+    // 1. Run the user's __destroy() lifecycle hook.
     await ctrl_prev.__destroy();
 
-    // execute $destroyflight function
+    // 2. Cancel renders scheduled by $model assignments inside __destroy().
+    //    Each this.$model.x = y inside __destroy() registers a setTimeout via the proxy.
+    //    By the time those timeouts fire, _renderTimers and _renderQueue have been deleted
+    //    (step 6 below), causing a runtime crash. Flushing the timers here prevents that.
+    if (ctrl_prev._renderTimers) {
+      for (const key of Object.keys(ctrl_prev._renderTimers)) {
+        clearTimeout(ctrl_prev._renderTimers[key].timer);
+        ctrl_prev._renderTimers[key].resolve(); // resolve the promise so callers don't hang
+      }
+      ctrl_prev._renderTimers = {};
+    }
+
+    // 3. Run $destroyflight() — an optional second cleanup hook for things that
+    //    must happen after __destroy but before listeners and model are cleared.
     if (!!ctrl_prev.$destroyflight) { await ctrl_prev.$destroyflight(); }
 
-    ctrl_prev.ddUNLISTEN(); // kill the previous controller event listeners
-    ctrl_prev.emptyModel(); // empty the previous controller $model
+    // 4. Remove all DOM event listeners registered by dd-click, dd-change, dd-model, etc.
+    ctrl_prev.ddUNLISTEN();
 
-    // purge non-standard controller properties i.e. proprties without $ prefix
+    // 5. Clear the reactive $model so stale data does not leak into the next page.
+    ctrl_prev.emptyModel();
+
+    // 6. Delete every property that does NOT carry the '$' prefix.
+    //    This covers all framework internals (_renderTimers, _renderQueue, __initFinished, …)
+    //    and any custom properties the developer set directly on the controller (this.myThing = …).
+    //    '$'-prefixed properties (injected by App.js into every controller) are preserved so
+    //    the shared controller instance can be reused on the next route without re-injecting them.
     const ctrlProps = Object.keys(ctrl_prev);
     for (const ctrlProp of ctrlProps) {
       if (
-        // App.js
+        // App.js injected references — keep these alive across routes
         ctrlProp !== '$appName' &&
         ctrlProp !== '$auth' &&
         ctrlProp !== '$fridge' &&
@@ -60,48 +109,56 @@ class Navig {
         ctrlProp !== '$debugOpts' &&
         ctrlProp !== '$destroyflight' &&
 
-        // Model.js
+        // Model.js — keep the proxy shell; contents are cleared in step 7
         ctrlProp !== '$model' &&
         ctrlProp !== '$modeler' &&
 
-        // Dd.js
+        // Dd.js — keep the registry object; listener list is cleared in step 7
         ctrlProp !== '$dd'
       ) {
         delete ctrl_prev[ctrlProp];
       }
     }
 
-    // purge standard sub-properties
-    ctrl_prev.$elem = {};
-    ctrl_prev.$dd.listeners = [];
-    ctrl_prev.$model = {};
-
+    // 7. Reset the internals of the preserved '$' objects to clean starting values.
+    ctrl_prev.$elem = {};           // element cache used by dd-elem
+    ctrl_prev.$dd.listeners = [];   // listener registry used by ddUNLISTEN
+    ctrl_prev.$model = {};          // reactive model (proxy is re-created on next controllerMdw)
   }
 
 
   /**
-   * Router middleware used in App.js
-   * @param {Controller} ctrl - instance of the current controller
+   * Router middleware — called by the router on every route change.
+   *
+   * This is the single entry point that coordinates a full navigation cycle:
+   *   _setPrevious  → snapshot who we're leaving
+   *   _resetPreviousController → tear down the old page
+   *   _setCurrent   → record who just arrived
+   *
+   * @param {Controller} ctrl - the controller instance for the route we just navigated to
    */
   async navigMdw(ctrl) {
-    navig._setPrevious(); // set previous uri and ctrl
-    await navig._resetPreviousController(); // reset previous controller and execute __destroy()
-    navig._setCurrent(ctrl); // set the current uri and ctrl
+    navig._setPrevious();                   // remember who we're leaving
+    await navig._resetPreviousController(); // destroy + clean up the previous controller
+    navig._setCurrent(ctrl);               // record the newly active controller
   }
 
 
 
   /********** GETTERS ************/
+
   /**
-  * Get the previous URI. The uri is path + query string, without hash, for example: /page1.html?q=12
-  * @returns {string}
-  */
+   * Returns the URI (path + query string, no hash) of the previous page.
+   * Example: "/products?category=shoes"
+   * @returns {string}
+   */
   getPrevioustURI() {
     return this.previous.uri;
   }
 
   /**
-   * Get the current URI. The uri is path + query string, without hash, for example: /page1.html?q=12
+   * Returns the URI (path + query string, no hash) of the current page.
+   * Example: "/products/42?ref=home"
    * @returns {string}
    */
   getCurrentURI() {
@@ -110,50 +167,48 @@ class Navig {
 
 
 
-
-
-
   /********** EVENT LISTENERS ************/
+
   /**
-   * Listen for the 'pushstate' event.
-   * The pushstate hapen when element with dd-href attribute is clicked.
-   * @param {Function} listener - callback function with event parameter, for example pevent => { ... }
+   * Subscribe to the internal 'pushstate' event.
+   * This event fires whenever a dd-href link is clicked (programmatic navigation),
+   * NOT when the browser Back/Forward buttons are used.
+   * @param {Function} listener - callback receiving the state object, e.g. state => { ... }
    * @returns {void}
    */
   onPushstate(listener) {
     eventEmitter.on('pushstate', listener);
   }
 
-
   /**
-   * Listen for the 'popstate' event.
-   * The popstate event is fired each time when the current history entry changes (user navigates to a new state).
-   * That happens when user clicks on browser's Back/Forward button or when history.back(), history.forward(), history.go() methods are programatically called.
-   * Also popstate event occur when the a.href link is clicked (even if it contains only hashtag, for example: <a href="#">test</a>).
-   * The event.state is property of the event is equal to the history state object.
-   * @param {Function} listener - callback function with event parameter, for example pevent => { ... }
+   * Subscribe to the browser 'popstate' event.
+   * Fires when the user clicks Back or Forward, or when history.back() / history.forward() /
+   * history.go() are called in code. Also fires when any <a href="…"> link is clicked
+   * (including href="#" anchor-only links).
+   * Access the pushed state via event.state.
+   * @param {Function} listener - callback receiving the PopStateEvent, e.g. event => { ... }
    * @returns {void}
    */
   onPopstate(listener) {
     window.addEventListener('popstate', listener);
   }
 
-
   /**
-   * Listen for the 'hashchange' event.
-   * This happens when window.location.hash is changed. For example /product#image --> /product#description
-   * @param {Function} listener - callback function with event parameter, for example pevent => { ... }
+   * Subscribe to the browser 'hashchange' event.
+   * Fires when only the hash portion of the URL changes, e.g. /product#images → /product#reviews.
+   * The page is NOT reloaded; only the hash part differs.
+   * @param {Function} listener - callback receiving the HashChangeEvent, e.g. event => { ... }
    * @returns {void}
    */
   onHashchange(listener) {
     window.addEventListener('hashchange', listener);
   }
 
-
   /**
-   * Listen for the URL changes.
-   * The URL is contained of path and search query but without hash, for example: /page1.html?q=12.
-   * @param {Function} listener - callback function with event parameter, for example pevent => { ... }
+   * Subscribe to ALL URL changes — both programmatic (dd-href / goto) and browser Back/Forward.
+   * Combines onPushstate + onPopstate into a single convenience subscription.
+   * Note: hash-only changes (#anchor) are NOT included; use onHashchange() for those.
+   * @param {Function} listener - callback, e.g. event => { ... }
    * @returns {void}
    */
   onUrlChange(listener) {
@@ -164,65 +219,71 @@ class Navig {
 
 
   /************ NAVIGATION METHODS ************/
+
   /**
-   * Navigates to a view using an absolute URL path. The controller middlewares will be executed.
-   * https://developer.mozilla.org/en-US/docs/Web/API/History/pushState
-   * @param {string} url - absolute URL path, /customer/product/25?limit=25
-   * @param {any} state - the state data. Fetch it with event.detail
-   * @param {string} title
+   * Navigate to a URL — changes the address bar AND runs the matching controller middlewares.
+   * Use this for normal in-app navigation (the equivalent of clicking a link).
+   * Internally pushes a history entry and emits the 'pushstate' event that the router listens to.
+   * @param {string} url   - absolute path, e.g. "/customer/product/25?limit=25"
+   * @param {any}    state - arbitrary data attached to this history entry; read it back via event.detail
+   * @param {string} title - document title for this history entry (browsers mostly ignore this)
    */
   goto(url, state, title) {
     if (!url) { throw new Error('The argument "url" is not defined'); }
     if (!state) { state = {}; }
     if (!title) { title = ''; }
     state = { ...state, url };
-    window.history.pushState(state, title, url); // change URL in the browser address bar
-    eventEmitter.emit('pushstate', state); // pushstate event to activate controller in the router.js
+    window.history.pushState(state, title, url); // update the address bar
+    eventEmitter.emit('pushstate', state);        // trigger the router
   }
 
   /**
-   * Just change the browser URL and do not execute controller middlewares.
-   * @param {string} url - absolute URL path, /customer/product/25?limit=25
-   * @param {any} state - the state data. Fetch it with event.detail
-   * @param {string} title
-   * @param {boolean} toReplace - replace the current state (If true, the browser's Back button will return the user to the previously opened page.)
+   * Change the address bar URL silently — WITHOUT running any controller middlewares.
+   * Useful for updating the URL to reflect UI state (e.g. active tab, scroll position)
+   * without triggering a full page transition.
+   * @param {string}  url       - absolute path, e.g. "/customer/product/25?limit=25"
+   * @param {any}     state     - arbitrary data for this history entry
+   * @param {string}  title     - document title (mostly ignored by browsers)
+   * @param {boolean} toReplace - if true (default), replaces the current entry so Back skips it;
+   *                              if false, pushes a new entry so Back returns to the previous URL
    */
   goblind(url, state, title, toReplace = true) {
     if (!url) { throw new Error('The argument "url" is not defined'); }
     if (!state) { state = {}; }
     if (!title) { title = ''; }
     state = { ...state, url };
-    toReplace ?
-      window.history.replaceState(null, '', url) :
-      window.history.pushState(state, title, url);
+    toReplace
+      ? window.history.replaceState(null, '', url)
+      : window.history.pushState(state, title, url);
   }
 
-
   /**
-   * Go forward like forward button is clicked.
+   * Go one step forward in browser history — equivalent to clicking the Forward button.
    */
   forward() {
     window.history.forward();
   }
 
   /**
-   * Go back like back button is clicked.
+   * Go one step back in browser history — equivalent to clicking the Back button.
    */
   back() {
     window.history.back();
   }
 
   /**
-   * Loads a specific page from the session history.
-   * You can use it to move forwards and backwards through the history depending on the delta value.
-   * @param {number} delta - history index number, for example: -1 is like back(), and 1 is like forward()
+   * Jump a specific number of steps through browser history.
+   * Positive delta = forward, negative = backward.
+   * Example: navig.history(-2) skips back two pages.
+   * @param {number} delta - number of history steps, e.g. -1 (back one), 2 (forward two)
    */
   history(delta) {
     window.history.go(delta);
   }
 
   /**
-   * Reloads the page like refresh button is clicked.
+   * Reload the current page — equivalent to pressing the browser Refresh button.
+   * All controller lifecycle hooks (__loader, __init, __rend, __postrend) will re-run.
    */
   reload() {
     window.location.reload();
@@ -231,39 +292,46 @@ class Navig {
 
 
   /************ URL METHODS ************/
+
   /**
-   * Get the current URL.
+   * Get the full current URL including protocol, host, path, query and hash.
+   * Example: "http://localhost:8001/products?sort=asc#section2"
    * @returns {string}
    */
   getCurrentURL() {
     return window.location.href;
   }
 
-
   /**
-   * Set search parameters in the URL.
-   * @param {string} url - full URL, for example http://localhost:8001/customer/product/25 or path-only /customer/product/25
-   * @param {object} queryObject - the query object {key: value, key2: value2, ...}
-   * @param {string} [pathname] - optional path to replace the URL pathname, for example /customer/product/25
-   * @returns {string} - the URL with search parameters
+   * Build a URL with query parameters merged in, optionally overriding the pathname.
+   * Useful for constructing pagination or filter URLs without manual string concatenation.
+   *
+   * Examples:
+   *   navig.defineURL('http://localhost/products', { page: 2, sort: 'asc' })
+   *   // → "http://localhost/products?page=2&sort=asc"
+   *
+   *   navig.defineURL('http://localhost/old-path', {}, '/new-path')
+   *   // → "http://localhost/new-path"
+   *
+   * @param {string} url         - base URL (full or path-only)
+   * @param {object} queryObject - key/value pairs to set as search params, e.g. { page: 2 }
+   * @param {string} [pathname]  - optional new pathname to replace the one in `url`
+   * @returns {string} - the composed URL string
    */
   defineURL(url, queryObject = {}, pathname = '') {
     if (!url) { throw new TypeError('The argument "url" is not defined'); }
     const urlObj = new URL(url, window.location.href);
 
-    // set pathname
     if (pathname) {
       urlObj.pathname = pathname.startsWith('/') ? pathname : `/${pathname}`;
     }
 
-    // set search parameters
     for (const key in queryObject) {
       if (queryObject.hasOwnProperty(key)) {
         urlObj.searchParams.set(key, queryObject[key]);
       }
     }
 
-    // return the URL with pathname and search parameters
     return urlObj.toString();
   }
 
