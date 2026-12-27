@@ -1,2 +1,7 @@
 .vscode
+.claude
 node_modules
+CLAUDE.md
+.eslintrc
+.editorconfig
+llms.txt
