@@ -1,7 +1,7 @@
-# @mikosoft/dodo — AI Reference (v1.3.0)
+# @mikosoft/dodo — AI Reference (v1.5.4)
 
 Concise reference for AI assistants. Read this file to understand the Dodo framework
-without analysing source code. Full docs: http://dodo.mikosoft.info
+without analysing source code. Full docs: https://www.dodojs.dev
 
 
 ## What is Dodo
