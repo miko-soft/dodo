@@ -289,7 +289,7 @@ class Auxiliary {
         this._printWarn('The checkbox with dd- directive is missing a "name" attribute.');
         return;
       }
-      const elems = document.querySelectorAll(`[name = "${elem.name}"]`);
+      const elems = document.querySelectorAll(`[name="${elem.name}"]`);
       const valArr = [];
       let i = 1;
       for (const elem of elems) {
@@ -362,7 +362,7 @@ class Auxiliary {
     }
 
     // add ...-clone attribute
-    clonedElem.setAttribute(`${attrName} - clone`, attrValue);
+    clonedElem.setAttribute(`${attrName}-clone`, attrValue);
 
     return clonedElem;
   }
@@ -391,7 +391,7 @@ class Auxiliary {
     const uid = elem.getAttribute('dd-id');
     if (!uid) { return; }
 
-    const clonedElems = document.querySelectorAll(`[${attrName} - clone][dd - id="${uid}"]`);
+    const clonedElems = document.querySelectorAll(`[${attrName}-clone][dd-id="${uid}"]`);
     for (const clonedElem of clonedElems) {
       clonedElem.remove();
     }
@@ -406,7 +406,7 @@ class Auxiliary {
    * @param {string} renderType - 'disabled' or 'enabled' (see _listElements())
    */
   _setDdRender(elem, renderType = 'disabled') {
-    const attrName = `dd - render - ${renderType}`;
+    const attrName = `dd-render-${renderType}`;
 
     // set to element
     elem.setAttribute(attrName, '');
@@ -428,7 +428,7 @@ class Auxiliary {
    * @param {string} renderType - 'disabled' or 'enabled' (see _listElements())
    */
   _delDdRender(elem, renderType = 'disabled') {
-    const attrName = `dd - render - ${renderType}`;
+    const attrName = `dd-render-${renderType}`;
 
     // remove from element
     elem.removeAttribute(attrName);
@@ -449,7 +449,7 @@ class Auxiliary {
    * @param {string} renderType - 'disabled' or 'enabled' (see _listElements())
    */
   _purgeDdRender(renderType = 'disabled') {
-    const attrName = `dd - render - ${renderType}`;
+    const attrName = `dd-render-${renderType}`;
     const dd_rendered_elems = document.querySelectorAll(`[${attrName}]`);
     for (const dd_rendered_elem of dd_rendered_elems) {
       dd_rendered_elem.removeAttribute(attrName);
@@ -464,7 +464,7 @@ class Auxiliary {
    * @returns {boolean}
    */
   _hasDdRender(elem, renderType = 'disabled') {
-    const attrName = `dd - render - ${renderType}`;
+    const attrName = `dd-render-${renderType}`;
     return elem.hasAttribute(attrName);
   }
 
@@ -506,7 +506,7 @@ class Auxiliary {
    */
   _solveDoubledollar(text, base, valName, keyValue) {
     const replacement = /^this\./.test(base) ? `${base}[${keyValue}]` : `this.${base}[${keyValue}]`;
-    const reg = new RegExp(`\\$\\$${valName} | this\\.\\$\\$${valName}`, 'g');
+    const reg = new RegExp(`\\$\\$${valName}|this\\.\\$\\$${valName}`, 'g');
     text = text.replace(reg, replacement); // replace $$company or this.$$company with this.companies[0]
     return text;
   }
@@ -530,13 +530,13 @@ class Auxiliary {
         return;
       }
       try { val = this[funcName](...funcArgs); }
-      catch (err) { this._printError(`${err.message}.Check ${funcDef}`); }
+      catch (err) { this._printError(`${err.message}. Check ${funcDef}`); }
 
     } else if (/^\$fridge\.[a-zA-Z0-9_$]+\(.*\)$/.test(base)) { // execute the $fridge function and get returned value --> $fridge = { func: () => {}}
       const funcDef = base.replace('$fridge.', '');
       const { funcName, funcArgs } = this._funcParse(funcDef, null, null);
       try { val = this.$fridge[funcName](...funcArgs); }
-      catch (err) { this._printError(`${err.message}.Check $fridge.${funcDef}`); }
+      catch (err) { this._printError(`${err.message}. Check $fridge.${funcDef}`); }
 
     } else if (/^\(.+\)$/.test(base)) { // get value from expression ( ... )
       const expression = base.replace(/^\(/, '').replace(/\)$/, ''); // remove round brackets ()
@@ -708,7 +708,7 @@ class Auxiliary {
    */
   _solveTernary(expression) {
     const parts = expression.match(/(.*) \? (.*) : (.*)/) ?? [];
-    if (!parts[1] || !parts[2] || !parts[3]) { this._printError(`Bad ternary expression.Check "${expression}"`); return; }
+    if (!parts[1] || !parts[2] || !parts[3]) { this._printError(`Bad ternary expression. Check "${expression}"`); return; }
     const part1 = parts[1].trim(); // isActive
     const part2 = parts[2].trim();
     const part3 = parts[3].trim();
@@ -992,7 +992,7 @@ class Auxiliary {
             throw new Error(`Unsupported method: ${methodName}`);
           }
         } else {
-          throw new Error(`Invalid pipe function format: $ { func }`);
+          throw new Error(`Invalid pipe function format: ${func}`);
         }
       }
 
@@ -1039,7 +1039,7 @@ class Auxiliary {
    * @returns {string}
    */
   _resolveUids(html) {
-    return html.replace(/dd-id="[^"]*"/g, () => `dd - id="${this._uid_generate()}"`);
+    return html.replace(/dd-id="[^"]*"/g, () => `dd-id="${this._uid_generate()}"`);
   }
 
 
@@ -1182,7 +1182,7 @@ class Auxiliary {
   */
   _debug(tip, text, color, background) {
     const debugOpts = this.$debugOpts || {};
-    if (debugOpts && debugOpts[tip]) { console.log(`% c ${text}`, `color: ${color}; background: ${background} `); }
+    if (debugOpts && debugOpts[tip]) { console.log(`%c ${text}`, `color: ${color}; background: ${background}`); }
     return debugOpts;
   }
 
@@ -1191,7 +1191,7 @@ class Auxiliary {
    * @param {string} errMessage - the error message
    */
   _printError(errMessage) {
-    console.log(`% c ERROR:: ${errMessage} `, `color: Red; background: Yellow`);
+    console.log(`%c ERROR:: ${errMessage}`, `color:Red; background:Yellow`);
   }
 
   /**
@@ -1199,7 +1199,7 @@ class Auxiliary {
    * @param {string} warnMessage - the error message
    */
   _printWarn(warnMessage) {
-    console.log(`% c WARNING:: ${warnMessage} `, `color: Maroon; background: LightYellow`);
+    console.log(`%c WARNING:: ${warnMessage}`, `color:Maroon; background:LightYellow`);
   }
 
 
